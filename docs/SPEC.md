@@ -428,3 +428,66 @@ The owner confirmed that negative interest for future dates was intended in the 
 - **Print default principal list:** the "(after calculation date)" flag is removed. The cell is `e.note` or blank.
 - A future-dated row is recognised only by its date and the minus sign on its interest and months (v13.1).
 - The "Particulars" form field placeholder text and the form hints under Debit/Credit are unchanged; they are form labels, not row content.
+
+## v14: every print keeps its full details, viewable in a new tab (owner feedback)
+The owner wants to go back to any printed statement and check how it was worked out: every debit and credit entry,
+not just the totals. v9 history records stored only totals and an entry count.
+
+### What a history record now stores
+- A new optional field `detail` on each record, filled when the record is created by `recordPrint()`:
+  ```
+  detail: {
+    v: 1,
+    calcDate, roi, comp, approx,          // the person's terms at print time
+    label,                                // the due label as shown, e.g. "Amount due from Ramesh" / "Nothing due"
+    totals: { P, I, D },                  // the display strings exactly as printed (fmt / totIntTxt)
+    rows: [ { date, type: 'loan'|'repayment', note, amount, T, ri, status } ]
+  }
+  ```
+  - `rows` holds every non-empty entry in the person's entry order. `amount` is the absolute principal, `T` the months,
+    `ri` the relative interest (`relInt(r)`, so negative only for future dates), and `status` is `ok`, `future` or `nodate`
+    (an amount but no date, so it is left out of the totals).
+  - It is a snapshot: later edits to the person, their entries or their terms never change it. Deleting the person keeps it.
+- **Duplicates (v9 rule unchanged):** a duplicate print still adds no record. But if the matched record has no `detail`
+  (printed before v14), the new snapshot is attached to it, so old records gain details when reprinted. A record that
+  already has `detail` is never overwritten.
+- `normalise()` keeps `detail` when it is a valid object (rows an array; numbers finite; strings as strings) and drops it otherwise.
+  Backup/Restore therefore carries details. The CSV export is unchanged.
+- Records printed before v14 have no `detail`. Those details were never saved and cannot be recovered.
+
+### History view
+- A new "View" action per row, before Delete: an `<a>` styled as a quiet button, `href="#record=<id>"`, `target="_blank"`,
+  `rel="noopener"`. Clicking it opens the saved statement in a **new browser tab**.
+- A row without `detail` shows a muted "No details" instead, with a `title` tooltip: "Printed before details were saved".
+- The rows themselves stay non-clickable.
+
+### Saved statement view (the new tab)
+- On start, if `location.hash` is `#record=<id>`, the app opens in **record mode**: only the saved statement is shown
+  (no top bar, no main view, no History/People). It reads localStorage but **never writes**: no `save()` at start,
+  no history recording on Print or Ctrl+P (`beforeprint`).
+- Tab title: `Saved statement - <name> - <dd-mm-yyyy printed>`.
+- Layout, same quiet style as the printout, centred, max ~900px:
+  - A small strip (screen only): "Saved statement · printed on dd-mm-yyyy hh:mm" and a primary "Print" button.
+  - "Interest Statement", the name, phone, "Interest calculated up to <calcDate>", "Period: N months".
+  - **Terms used** (screen only, `noprint`, the rate is never printed): "<roi>% per month · added to principal every
+    <comp> months" plus " · allowance <approx> months" when approx > 0.
+  - A table in two sections like the result column: "Debit · Loans given" then "Credit · Repayments received", each with
+    a tinted heading strip and a subtotal row. Columns: Date | Particulars | Principal | Months | Interest | Total.
+    Particulars shows only the user's note. Formatting is exactly the result column's: `fmt`, `monthsTxt`, `lessFmt`
+    (minus only on negative interest and months of future rows), Total = principal + ri.
+  - A `nodate` row shows its amount and, across Months..Total, the muted text "No date. Left out of the totals".
+  - Totals: Total principal, Total interest and the due label with ₹ amount, using the stored `totals` strings.
+  - Footer: "Originally printed on dd-mm-yyyy".
+- The Print button (and Ctrl+P) prints this view: everything above except the screen-only strip and the terms.
+- Unknown or deleted id: a centred message "This saved statement was not found. It may have been deleted from History."
+- A record without `detail` opened by URL: the same header and totals from the record's fields, plus the message
+  "The entries for this print were not saved (printed before this was added)."
+
+### Test hooks (v14)
+- History: `history-view-btn` (the View link, with `data-id`), `history-no-detail`.
+- Record mode: `record-view` (container), `record-print`, `record-printed-on`, `record-name`, `record-calcdate`,
+  `record-months`, `record-terms`, `record-group-debit` / `record-group-credit`, `record-row` (one per stored row, with
+  `data-status`), `record-subtotal-debit` / `record-subtotal-credit` (each containing `subtotal-amount`),
+  `record-principal`, `record-interest`, `record-due`, `record-missing`, `record-no-detail`.
+- Safety net: if the URL's hash switches into or out of `#record=<id>` within one tab (a browser that opens the View link
+  in the same tab, or Back), the page reloads so the matching view shows.

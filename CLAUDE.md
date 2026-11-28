@@ -3,14 +3,14 @@
 Interest calculator for a non-technical, elderly user (the owner's father) on a **Windows PC**. It replaces
 the original Excel at `~/Downloads/Intrest_package.xlsx` (sheets `Inputs`, `Print Format`). Never modify that original.
 
-## Status (2026-11-21)
-v13 is delivered: future-dated entries use the Excel formula again (negative interest), as the owner confirmed it was intended. v12 (Debit/Credit kept apart, no minus signs) came from the first real-use feedback. Expect UX tweaks next, not a rewrite.
+## Status (2026-11-28)
+v14 is delivered: every print saves a full snapshot of its entries, and History has a View link that opens it in a new tab (read-only `#record=<id>` mode). v13: future-dated entries use the Excel formula again (negative interest), as the owner confirmed it was intended. v12 (Debit/Credit kept apart, no minus signs) came from the first real-use feedback. Expect UX tweaks next, not a rewrite.
 
 ## Files
 - `app/InterestCalculator.html`: **the product.** One self-contained offline file (vanilla HTML/CSS/JS, no CDN).
   The father double-clicks it, and it opens in Chrome or Edge. The data lives in that browser's localStorage under
   `interestCalculator.v2`.
-- `docs/SPEC.md`: the full spec, written as a version history (v1 → v13) with the `data-testid` contracts. Append a new
+- `docs/SPEC.md`: the full spec, written as a version history (v1 → v14) with the `data-testid` contracts. Append a new
   "vN changes" section for every round of changes rather than rewriting older ones.
 - `tests/reference.py` + `tests/golden.json` + `tests/run_tests.js`: 31 calc cases checked against the HTML's calc engine.
 - `tests/ui_smoke.js`: headless Chrome over raw CDP (no npm), scenarios a–x. `WAIT_FOR_REBUILD=1` is an opt-in wait.
@@ -50,6 +50,7 @@ v13 is delivered: future-dated entries use the Excel formula again (negative int
   and "Last printed" shows under the Print button.
 - **Name changes (v10):** typing a different name over a person WITH loans is pending and never saved silently. An inline prompt ([Start new person] / [Same person, just correcting the name] / [Undo], Esc = Undo) stays open, and the rest of the page is inert until a choice is made. Start new person keeps the old person unchanged. Duplicate names are guarded: "X is already saved" offers [Open X] / [Create another X], and a blank new person typed with an existing name gets an "Open them" hint. A person with no loans renames live. 
 - **People page (v11):** a full view (like History, with ← Back; `showView` shows exactly one of main, history or people). It has search by name or phone, sort (Name A–Z / Amount due / Recently added) and "+ New person". A summary line totals principal, interest and due across ALL people. The table shows Name/phone, Loans, Principal, Interest, Amount due, Up to and Last printed; clicking a row opens that person, and Delete uses an inline confirm (history untouched). Tested with 120 people (opens in about 13ms).
+- **Saved statements (v14):** each history record carries `detail` (terms, every entry with months and interest, totals). History rows have "View" (`<a target=_blank href=#record=id>`), or "No details" for pre-v14 records. Record mode never writes to localStorage or records prints; the rate shows on screen but never prints.
 - **More menu:** Backup, Restore, Delete this person, and "Start fresh (delete everything)".
 - **No native dialogs anywhere.** All confirms are in-page.
 

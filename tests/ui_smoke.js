@@ -1076,6 +1076,248 @@ async function main() {
       if (lts.filter((t) => t === '').length !== 3 || !lts.includes('Shop advance')) throw new Error('only the user note should show: ' + JSON.stringify(lts));
     });
 
+    // ---- v14 scenarios (v14a-v14i): every print keeps its full details, viewable in a new tab ----
+    const KEY14 = 'interestCalculator.v2';
+    const getLS = () => ev(`localStorage.getItem(${JSON.stringify(KEY14)})`);
+    const setLS = (s) => ev(`localStorage.setItem(${JSON.stringify(KEY14)}, ${JSON.stringify(s)}); true`);
+    const getState = async () => JSON.parse(await getLS());
+    const must14 = (c, m) => { if (!c) throw new Error(m); };
+    const dateIs = (v, iso) => { const [y, m, d] = iso.split('-'); return v === iso || v === `${d}-${m}-${y}`; };
+    const loadRecord = async (id) => {
+      await S('Page.navigate', { url: 'about:blank' }); await sleep(200);
+      await S('Page.navigate', { url: url + '#record=' + id });
+      for (let i = 0; i < 100; i++) {
+        if (await ev(`document.readyState==='complete' && !!document.querySelector('[data-testid^="record-"]')`)) { await inject(); await settle(); return; }
+        await sleep(100);
+      }
+      throw new Error('record page did not render for #record=' + id);
+    };
+    const printNow = async () => { await stubPrint(); await ev(`__q('print-btn').click(); true`); await sleep(600); };
+    const V14 = { personId: 'v14p', calcIso: '2026-11-01' };
+    const V14ENTRIES = [
+      { date: '2026-02-10', type: 'loan', amount: 70000, note: 'Opening' },
+      { date: '2026-03-05', type: 'loan', amount: 10000, note: '' },
+      { date: '2026-05-10', type: 'repayment', amount: 20000, note: 'Part payment' },
+      { date: '2026-12-15', type: 'loan', amount: 5000, note: '' },
+      { date: '', type: 'loan', amount: 3000, note: 'No date yet' },
+    ];
+    const V14STATUS = ['ok', 'ok', 'ok', 'future', 'nodate'];
+    const OLDREC = { id: 'v14old', printedAt: '2026-10-01T10:00:00.000Z', personId: 'v14oldp', name: 'Old Person', phone: '', calcDate: '2026-10-01',
+      periodMonths: 9, principal: 1000, interest: 100, amountDue: 1100, side: 'due from', breakdownIncluded: false, entries: 2 };
+    const recOf = (st, id) => st.history.find((h) => h.id === id);
+
+    await run('v14a. print stores detail: rows in entry order with statuses, terms, totals equal on-screen print text', async () => {
+      await reseed();
+      const st = await getState();
+      const tmpl = Array.isArray(st.people) ? st.people[0] : Object.values(st.people)[0];
+      const person = Object.assign({}, tmpl, { id: V14.personId, name: 'Detail Tester', phone: '98765', calcDate: V14.calcIso, roi: 1.25, comp: 6, approx: 0, entries: V14ENTRIES });
+      await setLS(JSON.stringify(Object.assign({}, st, { people: [person], currentId: V14.personId, history: [Object.assign({}, OLDREC)] })));
+      await load(); await inject(); await settle();
+      await printNow();
+      const st2 = await getState();
+      must14(st2.history.length === 2, 'history length after print: ' + st2.history.length + ' (expected old + 1 new)');
+      const rec = st2.history.find((h) => h.id !== OLDREC.id);
+      must14(rec && rec.detail, 'new record has no detail: ' + JSON.stringify(rec));
+      V14.id = rec.id;
+      const d = rec.detail;
+      must14(d.v === 1, 'detail.v: ' + d.v);
+      must14(dateIs(d.calcDate, V14.calcIso), 'detail.calcDate: ' + d.calcDate);
+      must14(d.roi === 1.25 && d.comp === 6 && d.approx === 0, `terms: roi ${d.roi} comp ${d.comp} approx ${d.approx}`);
+      must14(typeof d.label === 'string' && /Amount due from Detail Tester/.test(d.label), 'detail.label: ' + d.label);
+      must14(Array.isArray(d.rows) && d.rows.length === 5, 'detail.rows length: ' + (d.rows && d.rows.length));
+      d.rows.forEach((r, i) => {
+        const e = V14ENTRIES[i];
+        must14(r.status === V14STATUS[i], `row ${i} status ${r.status}, expected ${V14STATUS[i]}`);
+        must14(r.type === e.type, `row ${i} type ${r.type}`);
+        must14(r.note === e.note, `row ${i} note ${JSON.stringify(r.note)}`);
+        must14(Math.abs(r.amount - e.amount) < 0.005, `row ${i} amount ${r.amount} (absolute principal expected)`);
+        if (e.date) must14(dateIs(r.date, e.date), `row ${i} date ${r.date}`); else must14(!r.date, `row ${i} should have no date: ${r.date}`);
+        if (e.date) {
+          const [y, m, dd] = e.date.split('-').map(Number);
+          const amt = e.type === 'repayment' ? e.amount : -e.amount;
+          const T = (2026 - y) * 12 + (11 - m) + (1 - dd) / 30;
+          const f = xlInterest(y, m, dd, 2026, 11, 1, amt, 1.25, 6, 0);
+          const ri = amt < 0 ? -f : f;
+          must14(Math.abs(r.T - T) < 0.001, `row ${i} T ${r.T}, expected ${T}`);
+          must14(Math.abs(r.ri - ri) < 0.01, `row ${i} ri ${r.ri}, expected ${ri}`);
+        }
+      });
+      must14(d.rows[3].T < 0 && d.rows[3].ri < 0, 'future row must carry negative T and ri: ' + JSON.stringify(d.rows[3]));
+      must14(d.totals && ['P', 'I', 'D'].every((k) => typeof d.totals[k] === 'string'), 'totals not strings: ' + JSON.stringify(d.totals));
+      const scr = { P: await ev(`__txt('print-principal')`), I: await ev(`__txt('print-interest')`), D: await ev(`__txt('print-due')`) };
+      V14.totals = d.totals;
+      for (const k of ['P', 'I', 'D']) must14(d.totals[k] === scr[k], `totals.${k} "${d.totals[k]}" != on-screen "${scr[k]}"`);
+    });
+
+    await run('v14b. history: View is <a target=_blank href=#record=id>; pre-v14 record shows "No details" and no View', async () => {
+      await openHistory();
+      const info = await ev(`(() => { const rows = Array.from(document.querySelectorAll('[data-testid="history-row"]'));
+        return JSON.stringify(rows.map(r => { const a = __q('history-view-btn', r); return { text: r.textContent.replace(/\\s+/g,' '), hasView: !!a, tag: a && a.tagName, target: a && a.getAttribute('target'), href: a && a.getAttribute('href'), rel: a && a.getAttribute('rel'), nodet: !!__q('history-no-detail', r), nodetTitle: __q('history-no-detail', r) && __q('history-no-detail', r).getAttribute('title') }; })); })()`).then(JSON.parse);
+      must14(info.length === 2, 'history rows: ' + info.length);
+      const nw = info.find((r) => r.hasView), old = info.find((r) => r.nodet);
+      must14(nw && nw !== old, 'expected one row with View and one with No details: ' + JSON.stringify(info));
+      must14(nw.tag === 'A', 'history-view-btn tag: ' + nw.tag);
+      must14(nw.target === '_blank', 'target: ' + nw.target);
+      must14(/#record=/.test(nw.href) && nw.href.endsWith('#record=' + V14.id), 'href: ' + nw.href + ' expected ...#record=' + V14.id);
+      must14(!nw.nodet, 'row with detail must not show history-no-detail');
+      must14(/Old Person/.test(old.text) && !old.hasView, 'pre-v14 row must show no View link: ' + JSON.stringify(old));
+      must14(/Printed before details were saved/.test(old.nodetTitle || ''), 'no-detail tooltip: ' + old.nodetTitle);
+      await ev(`__q('history-back').click(); true`); await settle();
+    });
+
+    await run('v14c. record view via #record=<id>: only the statement, rows/groups/subtotals/totals from the snapshot', async () => {
+      await loadRecord(V14.id);
+      must14(await ev(visible('record-view')), 'record-view not visible');
+      for (const id of ['person-name', 'history-btn', 'amount-due', 'loan-date']) must14(!(await ev(visible(id))), id + ' (main view) still visible in record mode');
+      const title = await ev(`document.title`);
+      must14(/^Saved statement - Detail Tester - \d{2}-\d{2}-\d{4}/.test(title), 'tab title: ' + title);
+      must14(/Detail Tester/.test(await ev(`__txt('record-name')`)), 'record-name');
+      must14(/01-11-2026/.test(await ev(`__txt('record-calcdate')`)), 'record-calcdate: ' + await ev(`__txt('record-calcdate')`));
+      must14(/\d/.test(await ev(`__txt('record-months')`)), 'record-months');
+      must14(!!(await ev(`__txt('record-printed-on')`)), 'record-printed-on empty');
+      const rows = await ev(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid="record-row"]')).map(r => ({ st: r.getAttribute('data-status'), txt: r.textContent.replace(/\\s+/g,' ').trim(), cells: Array.from(r.querySelectorAll('td')).map(c => c.textContent.trim()) })))`).then(JSON.parse);
+      must14(rows.length === 5, 'record-row count: ' + rows.length);
+      // DOM order is by group (debits in entry order, then credits): entries 0,1,3,4 then 2
+      const stored = rows.slice(); rows.length = 0;
+      [0, 1, 4, 2, 3].forEach((k) => rows.push(stored[k]));   // back to entry order (assumes debit group first)
+      must14(JSON.stringify(stored.map((r) => r.st)) === JSON.stringify(['ok', 'ok', 'future', 'nodate', 'ok']), 'data-status order (debits then credit): ' + JSON.stringify(stored.map((r) => r.st)));
+      must14(JSON.stringify(rows.map((r) => r.st)) === JSON.stringify(V14STATUS), 'data-status in entry order: ' + JSON.stringify(rows.map((r) => r.st)));
+      must14(/Opening/.test(rows[0].txt) && /Part payment/.test(rows[2].txt) && /No date yet/.test(rows[4].txt), 'notes missing: ' + JSON.stringify(rows.map((r) => r.txt)));
+      must14(!/Loan given|Repayment received/.test(rows.map((r) => r.txt).join('|')), 'auto text in Particulars');
+      const fut = rows[3];
+      must14(fut.cells.length === 6, 'future row should have 6 cells (Date|Particulars|Principal|Months|Interest|Total): ' + JSON.stringify(fut.cells));
+      must14(fut.cells[4].includes('−'), 'future row interest cell lacks U+2212 minus: ' + JSON.stringify(fut.cells));
+      must14(fut.cells[3].includes('−'), 'future row months cell lacks U+2212 minus: ' + JSON.stringify(fut.cells));
+      for (const i of [0, 1, 2]) must14(!rows[i].txt.includes('−') && !rows[i].cells.slice(2).some((c) => /-\d/.test(c)), `ok row ${i} must carry no minus: ${rows[i].txt}`);
+      must14(/No date\. Left out of the totals/.test(rows[4].txt), 'nodate row text: ' + rows[4].txt);
+      for (const id of ['record-group-debit', 'record-group-credit', 'record-subtotal-debit', 'record-subtotal-credit']) must14(await ev(`!!__q('${id}')`), id + ' missing');
+      const inG = await ev(`JSON.stringify({ d: __q('record-group-debit').querySelectorAll('[data-testid="record-row"]').length, c: __q('record-group-credit').querySelectorAll('[data-testid="record-row"]').length })`).then(JSON.parse);
+      if (inG.d + inG.c > 0) must14(inG.d === 4 && inG.c === 1, 'rows per group (debit 4, credit 1): ' + JSON.stringify(inG));
+      const sub = async (id) => num(await ev(`(() => { const e = __q('subtotal-amount', __q('${id}')); return e ? e.textContent : null; })()`));
+      expectNum('debit subtotal (70000+10000+5000, dated rows)', await sub('record-subtotal-debit'), 85000);
+      expectNum('credit subtotal', await sub('record-subtotal-credit'), 20000);
+      for (const [id, k] of [['record-principal', 'P'], ['record-interest', 'I'], ['record-due', 'D']]) {
+        const t = await ev(`__txt('${id}')`);
+        must14(t && t.includes(V14.totals[k]), `${id} "${t}" does not contain stored total "${V14.totals[k]}"`);
+      }
+      must14(/Amount due from Detail Tester/.test(await ev(`document.querySelector('[data-testid="record-view"]').textContent`)), 'due label missing in record view');
+      must14(/Originally printed on \d{2}-\d{2}-\d{4}/.test(await ev(`document.querySelector('[data-testid="record-view"]').textContent`)), 'footer "Originally printed on" missing');
+      const terms = await ev(`__txt('record-terms')`);
+      must14(/1\.25% per month/.test(terms) && /every 6 months/.test(terms), 'record-terms: ' + terms);
+      must14(!/allowance/.test(terms), 'allowance must not show when approx is 0: ' + terms);
+    });
+
+    await run('v14d. record view print media: terms and the screen-only strip are not printed, the rate appears nowhere', async () => {
+      await loadRecord(V14.id);
+      await setPrint(true);
+      try {
+        await settle();
+        const shown = (id) => ev(`(() => { const e = __q('${id}'); return !!e && getComputedStyle(e).display !== 'none' && e.offsetParent !== null; })()`);
+        must14(!(await shown('record-terms')), 'record-terms is displayed under print media (the rate must never print)');
+        must14(!(await shown('record-print')), 'record-print button is displayed under print media');
+        must14(!(await shown('record-printed-on')), 'record-printed-on strip is displayed under print media');
+        must14(await shown('record-principal') && await shown('record-due'), 'totals must print');
+        const txt = await ev(`Array.from(document.querySelectorAll('*')).filter(e => e.children.length === 0 && getComputedStyle(e).display !== 'none' && e.offsetParent !== null).map(e => e.textContent).join(' ')`);
+        must14(!/1\.25\s*%/.test(txt), 'rate 1.25% visible in print media');
+      } finally { await setPrint(false); }
+    });
+
+    await run('v14e. snapshot is frozen: editing the person afterwards leaves the record unchanged', async () => {
+      const before = await getLS();
+      const st = await getState();
+      st.people[0].entries[0].amount = 99999; st.people[0].roi = 3; st.people[0].name = 'Renamed';
+      await setLS(JSON.stringify(st));
+      try {
+        await loadRecord(V14.id);
+        must14(/Detail Tester/.test(await ev(`__txt('record-name')`)), 'record-name changed after person rename');
+        for (const [id, k] of [['record-principal', 'P'], ['record-interest', 'I'], ['record-due', 'D']]) {
+          const t = await ev(`__txt('${id}')`);
+          must14(t.includes(V14.totals[k]), `${id} changed after edit: "${t}" vs "${V14.totals[k]}"`);
+        }
+        must14(/1\.25% per month/.test(await ev(`__txt('record-terms')`)), 'record-terms changed after roi edit');
+        const r0 = await ev(`document.querySelector('[data-testid="record-row"]').textContent`);
+        must14(/70,000\.00/.test(r0) && !/99,999/.test(r0), 'first row changed after amount edit: ' + r0);
+        must14((await getState()).history.find((h) => h.id === V14.id).detail.rows[0].amount === 70000, 'stored detail changed');
+      } finally { await setLS(before); }
+    });
+
+    await run('v14f. record mode never writes: Print button and beforeprint leave localStorage byte-identical', async () => {
+      await loadRecord(V14.id);
+      const before = await getLS();
+      await stubPrint();
+      await ev(`__q('record-print').click(); true`); await sleep(300);
+      await ev(`window.dispatchEvent(new Event('beforeprint')); true`); await sleep(600);
+      await ev(`window.dispatchEvent(new Event('beforeprint')); true`); await sleep(300);
+      const after = await getLS();
+      must14(after === before, 'localStorage changed in record mode');
+      must14((JSON.parse(after).history || []).length === 2, 'history length changed');
+      // a plain reload of the record URL alone must not write either
+      await loadRecord(V14.id);
+      must14((await getLS()) === before, 'opening record mode wrote to localStorage');
+    });
+
+    await run('v14g. unknown id shows record-missing; pre-v14 record shows record-no-detail with totals from record fields', async () => {
+      await loadRecord('does-not-exist');
+      must14(await ev(visible('record-missing')), 'record-missing not shown for unknown id');
+      must14(/saved statement was not found/i.test(await ev(`__txt('record-missing')`)), 'record-missing text: ' + await ev(`__txt('record-missing')`));
+      must14(!(await ev(`!!__q('record-row')`)), 'rows shown for an unknown id');
+      must14(!(await ev(visible('person-name'))), 'main view visible for an unknown id');
+      await loadRecord(OLDREC.id);
+      must14(await ev(visible('record-view')), 'record-view not visible for pre-v14 record');
+      must14(await ev(visible('record-no-detail')), 'record-no-detail not shown');
+      must14(/not saved/i.test(await ev(`__txt('record-no-detail')`)), 'record-no-detail text: ' + await ev(`__txt('record-no-detail')`));
+      must14(!(await ev(`!!__q('record-row')`)), 'rows shown for a pre-v14 record');
+      must14(/Old Person/.test(await ev(`__txt('record-name')`)), 'record-name');
+      expectNum('record-principal', num(await ev(`__txt('record-principal')`)), 1000);
+      expectNum('record-interest', num(await ev(`__txt('record-interest')`)), 100);
+      expectNum('record-due', num(await ev(`__txt('record-due')`)), 1100);
+    });
+
+    await run('v14h. duplicate reprint attaches detail to a pre-v14 record (no new record) and never overwrites an existing detail', async () => {
+      let st = await getState();
+      const rec = recOf(st, V14.id), orig = JSON.stringify(rec.detail);
+      delete rec.detail;                       // make it look like it was printed before v14
+      await setLS(JSON.stringify(st));
+      await load(); await inject(); await settle();
+      await printNow();
+      st = await getState();
+      must14(st.history.length === 2, 'duplicate reprint changed history length: ' + st.history.length);
+      let r2 = recOf(st, V14.id);
+      must14(r2 && r2.detail, 'detail was not attached to the matched pre-v14 record');
+      must14(JSON.stringify(r2.detail.rows.map((r) => r.status)) === JSON.stringify(V14STATUS), 'attached detail rows wrong: ' + JSON.stringify(r2.detail.rows));
+      for (const k of ['P', 'I', 'D']) must14(r2.detail.totals[k] === V14.totals[k], 'attached totals.' + k);
+      must14(/Already in history/i.test(await ev(`__txt('last-printed')`) || ''), 'last-printed should still say Already in history');
+      // never replace an existing detail
+      r2.detail.label = 'MARKER label';
+      await setLS(JSON.stringify(st));
+      await load(); await inject(); await settle();
+      await printNow();
+      st = await getState();
+      must14(st.history.length === 2, 'second duplicate reprint changed history length: ' + st.history.length);
+      must14(recOf(st, V14.id).detail.label === 'MARKER label', 'an existing detail was overwritten by a duplicate reprint');
+      r2 = recOf(st, V14.id); r2.detail.label = JSON.parse(orig).label; await setLS(JSON.stringify(st));
+    });
+
+    await run('v14i. normalise keeps detail across a normal reload (and Backup/Restore shape), drops a malformed one', async () => {
+      await load(); await inject(); await settle();
+      let st = await getState();
+      must14(recOf(st, V14.id).detail && recOf(st, V14.id).detail.rows.length === 5, 'detail lost after reload (load alone should not drop it)');
+      // force a save by editing the person, then confirm detail survives the save round trip
+      await ev(`__set(__q('person-phone') || __q('person-name'), (__q('person-phone') || __q('person-name')).value); true`); await settle();
+      await addLoan('01-01-2026', 100, 'loan'); await settle();
+      st = await getState();
+      const d = recOf(st, V14.id).detail;
+      must14(d && d.rows.length === 5 && d.totals.P === V14.totals.P && d.v === 1, 'detail did not survive a save after reload: ' + JSON.stringify(d));
+      // malformed detail is dropped, the record itself stays
+      recOf(st, V14.id).detail = { v: 1, rows: 'not-an-array', totals: { P: 1 } };
+      await setLS(JSON.stringify(st));
+      await load(); await inject(); await settle();
+      await addLoan('02-01-2026', 100, 'loan'); await settle();
+      const r3 = recOf(await getState(), V14.id);
+      must14(r3 && !r3.detail, 'malformed detail should be dropped by normalise, got: ' + JSON.stringify(r3 && r3.detail));
+      await reseed();
+    });
+
     // i. JS errors and native dialogs
     await run('i. no JS errors / console errors / native dialogs', async () => {
       const probs = jsErrors.concat(nativeDialogs.map((d) => 'native dialog: ' + d));

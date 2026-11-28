@@ -257,6 +257,19 @@ tr.flag td.msg{color:var(--warn);font-size:14.5px;text-align:right}
 .printopt{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--ink);cursor:pointer;min-height:44px}
 .printopt input{width:20px;height:20px;accent-color:var(--accent);margin:0;cursor:pointer}
 
+/* saved statement (record mode) */
+.recview{display:none}
+body.recmode .recview{display:block}
+body.recmode .topbar,body.recmode #mainwrap,body.recmode .hview,body.recmode .printarea{display:none!important}
+.rv-wrap{max-width:900px;margin:0 auto;padding:24px 20px 56px}
+.rv-strip{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 0 16px;margin-bottom:20px;border-bottom:1px solid var(--line);color:var(--muted);font-size:15px}
+.rv-terms{margin-top:6px;color:var(--muted);font-size:15px}
+.rv-msg{text-align:center;color:var(--muted);padding:80px 16px;font-size:18px}
+.rv-note{margin-top:20px;color:var(--muted)}
+.rv-nodate{color:var(--muted)}
+.htbl a.btn.ghost{display:inline-flex;align-items:center;text-decoration:none}
+.htbl .nodet{color:var(--muted);font-size:14px;padding:0 8px;cursor:default}
+
 /* print */
 @page{size:A4 portrait;margin:18mm}
 @media print{
@@ -274,6 +287,10 @@ tr.flag td.msg{color:var(--warn);font-size:14.5px;text-align:right}
   tr.grp td{border-bottom:1px solid #000}
   tr.subt td{border-top:1px solid #000;color:#000}
   .type small{color:#000}
+  body.recmode .printarea{display:none!important}
+  body.recmode .recview{display:block}
+  .rv-wrap{max-width:none;padding:0}
+  .rv-nodate{color:#000}
 }
 </style>
 </head>
@@ -392,6 +409,7 @@ tr.flag td.msg{color:var(--warn);font-size:14.5px;text-align:right}
   </div>
 </section>
 
+<div class="recview" id="recordView" data-testid="record-view"></div>
 <div class="printarea" id="printArea" data-testid="print-area" aria-hidden="true"></div>
 
 
@@ -510,6 +528,23 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
     st.currentId = old.currentId && st.people.some(function (p) { return p.id === old.currentId; }) ? old.currentId : st.people[0].id;
     return st;
   }
+  function cleanDetail(d) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.rows) || !d.totals || typeof d.totals !== 'object') return undefined;
+    var fin = function (x) { return typeof x === 'number' && isFinite(x); };
+    if (typeof d.label !== 'string' || typeof d.totals.P !== 'string' || typeof d.totals.I !== 'string' || typeof d.totals.D !== 'string') return undefined;
+    if (!fin(d.roi) || !fin(d.comp) || !fin(d.approx)) return undefined;
+    var rows = [];
+    for (var i = 0; i < d.rows.length; i++) {
+      var r = d.rows[i];
+      if (!r || typeof r !== 'object' || typeof r.date !== 'string' || typeof r.note !== 'string' || !fin(r.amount)) return undefined;
+      if (r.type !== 'loan' && r.type !== 'repayment') return undefined;
+      if (r.status !== 'ok' && r.status !== 'future' && r.status !== 'nodate') return undefined;
+      if (r.status !== 'nodate' && (!fin(r.T) || !fin(r.ri))) return undefined;
+      rows.push({ date: r.date, type: r.type, note: r.note, amount: r.amount, T: fin(r.T) ? r.T : null, ri: fin(r.ri) ? r.ri : null, status: r.status });
+    }
+    return { v: 1, calcDate: typeof d.calcDate === 'string' ? d.calcDate : '', roi: d.roi, comp: d.comp, approx: d.approx, label: d.label,
+      totals: { P: d.totals.P, I: d.totals.I, D: d.totals.D }, rows: rows };
+  }
   function normalise(s) {
     if (!s || !Array.isArray(s.people)) return null;
     var hasHist = Array.isArray(s.history) && s.history.length > 0;
@@ -525,7 +560,7 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
       return { id: h.id || uid(), printedAt: typeof h.printedAt === 'string' ? h.printedAt : '', personId: h.personId || '', name: String(h.name || ''), phone: String(h.phone || ''),
         calcDate: /^\d{4}-\d{2}-\d{2}$/.test(h.calcDate || '') ? h.calcDate : '', periodMonths: pm,
         principal: Math.abs(+h.principal) || 0, interest: Math.abs(+h.interest) || 0, amountDue: Math.abs(+h.amountDue) || 0,
-        side: h.side === 'payable to' ? 'payable to' : 'due from', breakdownIncluded: !!h.breakdownIncluded, entries: Math.max(0, Math.floor(+h.entries) || 0) };
+        side: h.side === 'payable to' ? 'payable to' : 'due from', breakdownIncluded: !!h.breakdownIncluded, entries: Math.max(0, Math.floor(+h.entries) || 0), detail: cleanDetail(h.detail) };
     });
     s.people.forEach(function (p) {
       p.id = p.id || uid(); p.name = p.name || ''; p.phone = p.phone || '';
@@ -657,12 +692,15 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
     var res = computeAll(shown.map(function (x) { return txnFor(x.e); }), s);
     renderLoanList();
     var RG = { debit: { r: '', p: '', n: 0, a: 0, i: 0 }, credit: { r: '', p: '', n: 0, a: 0, i: 0 } };
-    var count = 0, maxT = null, plist = [];
+    var count = 0, maxT = null, plist = [], drows = [];
     shown.forEach(function (x, k) {
       var r = res.rows[k], e = x.e;
       if (r.status === 'empty') return;
       count++;
       var isRep = e.type === 'repayment';
+      var okRow = r.status === 'ok' || r.status === 'future';
+      drows.push({ date: e.date || '', type: isRep ? 'repayment' : 'loan', note: e.note || '', amount: Math.abs(r.amt || 0),
+        T: okRow ? r.T : null, ri: okRow ? relInt(r) : null, status: okRow ? r.status : 'nodate' });
       var typeCell = '<td class="type">' + (isRep ? 'Repayment' : 'Loan') + (e.note ? '<small>' + esc(e.note) + '</small>' : '') + '</td>';
       var dateCell = '<td class="sub">' + (e.date ? esc(isoToDisp(e.date)) : '—') + '</td>';
       var cls = isRep ? 'rep' : '', g = RG[isRep ? 'credit' : 'debit'];
@@ -714,7 +752,9 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
       rows: prows, plist: plist,
       raw: { personId: p.id, name: name, phone: p.phone.trim(), calcDate: p.calcDate || '', periodMonths: maxT === null ? null : Math.round(maxT * 10) / 10,
         principal: Math.abs(res.principal), interest: Math.abs(res.interest), amountDue: Math.abs(res.balance),
-        side: res.balanceSide === 'Dr' ? 'due from' : 'payable to', entries: count }
+        side: res.balanceSide === 'Dr' ? 'due from' : 'payable to', entries: count,
+        detail: { v: 1, calcDate: p.calcDate || '', roi: p.roi, comp: p.comp, approx: p.approx, label: $('dueLabel').textContent,
+          totals: { P: fmt(res.principal), I: totIntTxt(res.principal, res.interest), D: fmt(res.balance) }, rows: drows } }
     });
     dupId = null; renderLastPrinted();
     document.title = name ? 'Interest statement - ' + name : 'Interest Calculator';
@@ -772,14 +812,15 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
     var now = new Date(), r = d.raw;
     lastRecAt = now.getTime();
     var dup = findDuplicateRecord(r);
-    if (dup) { dupId = dup.id; renderLastPrinted(); return; }
+    if (dup) { dupId = dup.id; if (!dup.detail && r.detail) { dup.detail = r.detail; save(); } renderLastPrinted(); return; }
     dupId = null;
     state.history.push({ id: uid(), printedAt: now.toISOString(), personId: r.personId, name: r.name, phone: r.phone, calcDate: r.calcDate,
       periodMonths: r.periodMonths, principal: r2(r.principal), interest: r2(r.interest), amountDue: r2(r.amountDue),
-      side: r.side, breakdownIncluded: $('incBreak').checked, entries: r.entries });
+      side: r.side, breakdownIncluded: $('incBreak').checked, entries: r.entries, detail: r.detail });
     save(); renderLastPrinted();
   }
   window.addEventListener('beforeprint', function () {
+    if (recId) return;
     renderPrint();
     if (!$('historyView').hidden) return;
     if (Date.now() - lastRecAt > 3000) recordPrint();
@@ -826,7 +867,9 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
         '<td class="num">' + fmt(h.principal) + '</td><td class="num">' + fmt(h.interest) + '</td>' +
         '<td class="num">' + fmt(h.amountDue) + '<small>' + (h.side === 'payable to' ? 'payable to' : 'due from') + '</small></td>' +
         '<td class="sub">' + (h.breakdownIncluded ? 'Yes' : 'No') + '</td>' +
-        '<td class="hact"><button type="button" class="btn ghost danger" data-testid="history-delete" data-a="del" aria-label="Delete this record">Delete</button></td></tr>';
+        '<td class="hact">' + (h.detail ? '<a class="btn ghost" data-testid="history-view-btn" data-id="' + esc(h.id) + '" href="#record=' + esc(encodeURIComponent(h.id)) + '" target="_blank" rel="noopener">View</a> ' :
+          '<span class="nodet" data-testid="history-no-detail" title="Printed before details were saved">No details</span> ') +
+        '<button type="button" class="btn ghost danger" data-testid="history-delete" data-a="del" aria-label="Delete this record">Delete</button></td></tr>';
     });
     $('historyBody').innerHTML = html + '</tbody></table>';
     var f = $('historyBody').querySelector('[data-testid="confirm-no"]'); if (f) f.focus();
@@ -1368,14 +1411,77 @@ if (typeof module !== 'undefined') module.exports = { computeRow, computeAll };
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape' && cal) { ev.stopPropagation(); calClose(true); }
   }, true);
-  $('printBtn').onclick = function () { renderPrint(); recordPrint(); window.print(); };
+  $('printBtn').onclick = function () { if (recId) return; renderPrint(); recordPrint(); window.print(); };
 
   /* ---------- start ---------- */
+  var recMatch = /^#record=(.+)$/.exec(location.hash || ''), recId = null;
+  if (recMatch) { try { recId = decodeURIComponent(recMatch[1]); } catch (e) { recId = recMatch[1]; } }
+  /* if a View link opens in this same tab (or Back leaves a saved statement), reload so the right view shows */
+  window.addEventListener('hashchange', function () {
+    if (/^#record=./.test(location.hash || '') !== (recId !== null)) location.reload();
+  });
+  function renderRecord() {
+    document.body.classList.add('recmode');
+    var rv = $('recordView'), h = state && state.history.filter(function (x) { return x.id === recId; })[0];
+    if (!h) {
+      document.title = 'Saved statement';
+      rv.innerHTML = '<div class="rv-wrap"><div class="rv-msg" data-testid="record-missing">This saved statement was not found. It may have been deleted from History.</div></div>';
+      return;
+    }
+    var nm = h.name.trim(), pd = dtDisp(h.printedAt), pdd = pd.slice(0, 10), d = h.detail;
+    document.title = 'Saved statement - ' + (nm || 'Unnamed person') + ' - ' + pdd;
+    var months = h.periodMonths == null ? '—' : String(h.periodMonths).replace(/\.0$/, '');
+    var out = '<div class="rv-wrap"><div class="rv-strip noprint"><span>Saved statement · printed on <span data-testid="record-printed-on">' + esc(pd) + '</span></span>' +
+      '<button type="button" class="btn primary" id="recPrint" data-testid="record-print">Print</button></div>' +
+      '<h1 class="pa-pt">Interest Statement</h1><div class="pa-name" data-testid="record-name">' + esc(nm || 'Unnamed person') + '</div>' +
+      (h.phone ? '<div class="pa-phone">' + esc(h.phone) + '</div>' : '') +
+      '<div class="pa-meta" data-testid="record-calcdate">Interest calculated up to ' + (h.calcDate ? isoToDisp(h.calcDate) : '—') + '</div>' +
+      '<div class="pa-meta" data-testid="record-months">Period: ' + esc(months) + ' months</div>';
+    if (d) {
+      out += '<div class="rv-terms noprint" data-testid="record-terms">' + numStr(d.roi) + '% per month · added to principal every ' + numStr(d.comp) + ' months' +
+        (d.approx > 0 ? ' · allowance ' + numStr(d.approx) + ' months' : '') + '</div>';
+      var body = '';
+      [['debit', 'Debit · Loans given', 'Total debit', 'loan'], ['credit', 'Credit · Repayments received', 'Total credit', 'repayment']].forEach(function (g) {
+        var rows = d.rows.filter(function (x) { return x.type === g[3]; }); if (!rows.length) return;
+        var a = 0, it = 0;
+        body += '<tr class="grp ' + g[0] + '" data-testid="record-group-' + g[0] + '"><td colspan="6">' + g[1] + '</td></tr>';
+        rows.forEach(function (x) {
+          var cls = g[3] === 'repayment' ? 'rep' : '';
+          var head = '<td class="sub">' + (x.date ? esc(isoToDisp(x.date)) : '—') + '</td><td class="type">' + (x.note ? esc(x.note) : '') + '</td>';
+          if (x.status === 'nodate') {
+            body += '<tr class="' + cls + '" data-testid="record-row" data-status="nodate">' + head + '<td class="num">' + fmt(x.amount) +
+              '</td><td class="rv-nodate" colspan="3">No date. Left out of the totals</td></tr>';
+          } else {
+            a += x.amount; it += x.ri;
+            body += '<tr class="' + cls + '" data-testid="record-row" data-status="' + x.status + '">' + head + '<td class="num">' + fmt(x.amount) + '</td><td class="num sub">' + monthsTxt(x.T) +
+              '</td><td class="num">' + lessFmt(x.ri) + '</td><td class="num">' + fmt(x.amount + x.ri) + '</td></tr>';
+          }
+        });
+        body += '<tr class="subt" data-testid="record-subtotal-' + g[0] + '"><td colspan="2">' + g[2] + '</td><td class="num"><span data-testid="subtotal-amount">' + fmt(a) +
+          '</span></td><td></td><td class="num">' + lessFmt(it) + '</td><td class="num">' + fmt(a + it) + '</td></tr>';
+      });
+      out += '<div class="pa-tbl"><table><thead><tr><th>Date</th><th>Particulars</th><th class="r">Principal</th><th class="r">Months</th><th class="r">Interest</th><th class="r">Total</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+    } else {
+      out += '<div class="rv-note" data-testid="record-no-detail">The entries for this print were not saved (printed before this was added).</div>';
+    }
+    var T = d ? d.totals : { P: fmt(h.principal), I: fmt(h.interest), D: fmt(h.amountDue) };
+    var who = nm || 'this person', lbl = d ? d.label : (cents(h.amountDue) === 0 ? 'Nothing due' : (h.side === 'payable to' ? 'Amount payable to ' : 'Amount due from ') + who);
+    out += '<div class="pa-tot"><div class="trow"><span>Total principal</span><b class="num" data-testid="record-principal">' + esc(T.P) + '</b></div>' +
+      '<div class="trow"><span>Total interest</span><b class="num" data-testid="record-interest">' + esc(T.I) + '</b></div>' +
+      '<div class="pa-due"><span>' + esc(lbl) + '</span><span class="amt">&#8377; <span data-testid="record-due">' + esc(T.D) + '</span></span></div></div>' +
+      '<div class="pa-foot">Originally printed on ' + pdd + '</div></div>';
+    rv.innerHTML = out;
+    $('recPrint').onclick = function () { window.print(); };
+  }
   state = load();
-  if (!state) { state = seed(); }
-  save();
-  if (!storageOK) $('storageWarn').hidden = false;
-  renderForm();
+  if (recId !== null) {
+    renderRecord();
+  } else {
+    if (!state) { state = seed(); }
+    save();
+    if (!storageOK) $('storageWarn').hidden = false;
+    renderForm();
+  }
 })();
 </script>
 </body>
